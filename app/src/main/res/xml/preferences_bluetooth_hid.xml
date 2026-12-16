@@ -36,6 +36,12 @@
             android:defaultValue="@bool/bluetooth_hid_append_enter_default"
             android:dependency="@string/bluetooth_hid_enable_key" />
 
+        <Preference
+            android:key="@string/bluetooth_hid_clipboard_key"
+            android:title="@string/bluetooth_hid_clipboard"
+            android:summary="@string/bluetooth_hid_clipboard_summary"
+            android:dependency="@string/bluetooth_hid_enable_key" />
+
     </PreferenceCategory>
 
     <PreferenceCategory

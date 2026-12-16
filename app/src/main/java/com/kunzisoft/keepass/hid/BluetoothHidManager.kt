@@ -67,7 +67,19 @@ object BluetoothHidManager {
         UNMAPPED_CHARACTERS,
         CONNECT_TIMEOUT,
         REFUSED_BY_STACK,
-        PROFILE_UNAVAILABLE
+        PROFILE_UNAVAILABLE,
+
+        /** The stack never took the connect, even after the link was reset. */
+        STACK_STUCK,
+
+        /** The feature was switched off after the send button was shown. */
+        DISABLED,
+
+        /** Another send is already connecting or typing. Nothing was sent for this one. */
+        BUSY,
+
+        /** Bluetooth was switched off while the send was waiting. */
+        BLUETOOTH_OFF
     }
 
     /**
@@ -89,11 +101,13 @@ object BluetoothHidManager {
     val connectedDeviceName: LiveData<String?> = _connectedDeviceName
 
     /**
-     * Result of the most recent send. Consumers observe it and call [consumeResult] so a
-     * configuration change does not replay an old toast/snackbar.
+     * One result per send, kept until the screen that asked for it has shown it.
+     *
+     * A single "last result" would let a send started on another screen overwrite an error this
+     * screen had not seen yet, and a stopped screen never observes at all.
      */
-    private val _lastSendResult = MutableLiveData<SendResult?>(null)
-    val lastSendResult: LiveData<SendResult?> = _lastSendResult
+    private val _sendResults = MutableLiveData<Map<Int, SendResult>>(emptyMap())
+    val sendResults: LiveData<Map<Int, SendResult>> = _sendResults
 
     private val requestIds = AtomicInteger(0)
 
@@ -116,13 +130,15 @@ object BluetoothHidManager {
 
     @MainThread
     internal fun publishResult(result: SendResult) {
-        _lastSendResult.value = result
+        _sendResults.value = _sendResults.value.orEmpty() + (result.requestId to result)
     }
 
-    /** Clear the last result once the UI has shown it. */
+    /** Forget one result once the screen that asked for it has shown it. */
     @MainThread
-    fun consumeResult() {
-        _lastSendResult.value = null
+    fun consumeResult(requestId: Int) {
+        if (_sendResults.value.orEmpty().containsKey(requestId)) {
+            _sendResults.value = _sendResults.value.orEmpty() - requestId
+        }
     }
 
     /**
@@ -154,6 +170,17 @@ object BluetoothHidManager {
             pendingPayload = null
             pendingRequestId = 0
             return payload
+        }
+    }
+
+    /**
+     * Zero and drop the payload of [requestId] if it is still waiting. An older send finishing
+     * late must not wipe the keystrokes of a newer one.
+     */
+    internal fun discardPayload(requestId: Int) {
+        synchronized(payloadLock) {
+            if (pendingRequestId != requestId) return
+            discardPayload()
         }
     }
 
@@ -189,14 +216,18 @@ object BluetoothHidManager {
      * Transmit [payload] to [device].
      *
      * Only the request id travels in the Intent; the payload itself stays in this object.
+     *
+     * @return the request id, which the caller can match against [sendResults], or 0 when
+     *         this build or device cannot act as a keyboard.
      */
-    fun send(context: Context, device: BluetoothDevice, payload: ByteArray) {
-        if (!isApiSupported()) return
+    fun send(context: Context, device: BluetoothDevice, payload: ByteArray): Int {
+        if (!isApiSupported()) return 0
         val requestId = stashPayload(payload)
         sendAction(context, BluetoothHidNotificationService.ACTION_SEND) {
             it.putExtra(BluetoothHidNotificationService.EXTRA_DEVICE, device)
             it.putExtra(BluetoothHidNotificationService.EXTRA_REQUEST_ID, requestId)
         }
+        return requestId
     }
 
     /** Unregister the HID app and stop the service. */

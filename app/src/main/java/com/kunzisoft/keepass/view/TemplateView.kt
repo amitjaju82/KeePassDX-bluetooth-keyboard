@@ -18,6 +18,7 @@ import com.kunzisoft.keepass.model.PasskeyEntryFields.PASSKEY_FIELD
 import com.kunzisoft.keepass.otp.OtpElement
 import com.kunzisoft.keepass.otp.OtpEntryFields.OTP_TOKEN_FIELD
 import com.kunzisoft.keepass.settings.PreferencesUtil
+import com.kunzisoft.keepass.hid.BluetoothHidManager
 
 
 class TemplateView @JvmOverloads constructor(
@@ -48,8 +49,10 @@ class TemplateView @JvmOverloads constructor(
         allowCopyProtectedFields = PreferencesUtil.allowCopyProtectedFields(context)
         // Independent of allowCopyProtectedFields: typing into a paired computer is a
         // different channel from the shared system clipboard, and it has its own opt-in
-        // (the feature toggle plus an explicitly paired computer).
-        bluetoothHidEnabled = PreferencesUtil.isBluetoothHidEnabled(context)
+        // (the feature toggle plus an explicitly paired computer). Below API 28 the phone
+        // cannot be a HID device at all, so no button is offered.
+        bluetoothHidEnabled = BluetoothHidManager.isApiSupported() &&
+                PreferencesUtil.isBluetoothHidEnabled(context)
     }
 
     /**

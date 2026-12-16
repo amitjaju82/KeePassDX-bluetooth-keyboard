@@ -39,6 +39,7 @@ import com.kunzisoft.keepass.adapters.EntryAttachmentsItemsAdapter
 import com.kunzisoft.keepass.database.ContextualDatabase
 import com.kunzisoft.keepass.hid.BluetoothHidManager
 import com.kunzisoft.keepass.hid.HidPayloadBuilder
+import com.kunzisoft.keepass.hid.toUserMessage
 import com.kunzisoft.keepass.model.EntryInfo
 import com.kunzisoft.keepass.model.FieldProtection
 import com.kunzisoft.keepass.model.StreamDirection
@@ -63,6 +64,10 @@ class EntryFragment: DatabaseFragment() {
     private lateinit var rootView: View
     private lateinit var mainSection: View
     private lateinit var advancedSection: View
+
+    /** Keystrokes while the computer is being picked, and this screen's send, if any. */
+    private var pendingSendScancodes: ByteArray? = null
+    private var sendRequestId = 0
 
     private lateinit var templateView: TemplateView
 
@@ -94,6 +99,7 @@ class EntryFragment: DatabaseFragment() {
         super.onViewCreated(view, savedInstanceState)
 
         rootView = view
+        savedInstanceState?.let { sendRequestId = it.getInt(STATE_SEND_REQUEST_ID) }
         // Hide only the first time
         if (savedInstanceState == null) {
             view.isVisible = false
@@ -207,8 +213,15 @@ class EntryFragment: DatabaseFragment() {
         attachmentsAdapter?.binaryCache = database.binaryCache
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_SEND_REQUEST_ID, sendRequestId)
+    }
+
     override fun onDestroyView() {
         super.onDestroyView()
+        pendingSendScancodes?.fill(0)
+        pendingSendScancodes = null
         templateView.apply {
             onChangeFieldProtectionClickListener = null
             onAskCopySafeClickListener = null
@@ -258,6 +271,14 @@ class EntryFragment: DatabaseFragment() {
     private fun sendFieldToPairedComputer(fieldProtection: FieldProtection) {
         val context = context ?: return
 
+        // The toggle can have been switched off while this screen stayed open.
+        if (!BluetoothHidManager.isApiSupported() ||
+            !PreferencesUtil.isBluetoothHidEnabled(context)
+        ) {
+            showBluetoothMessage(getString(R.string.bluetooth_hid_error_disabled), isError = true)
+            return
+        }
+
         val listing = try {
             BluetoothDeviceListing(context)
         } catch (e: Exception) {
@@ -298,6 +319,7 @@ class EntryFragment: DatabaseFragment() {
             return
         }
         val scancodes = (payload as HidPayloadBuilder.Result.Ready).scancodes
+        pendingSendScancodes = scancodes
 
         // Always ask which computer to type into: the phone may be paired with several, and
         // typing a credential into the wrong one is not recoverable.
@@ -320,41 +342,34 @@ class EntryFragment: DatabaseFragment() {
             .setTitle(R.string.bluetooth_hid_choose_computer)
             .setItems(labels) { _, which ->
                 templateView.setSendInProgress(true)
-                BluetoothHidManager.send(context, ordered[which].device, scancodes)
+                pendingSendScancodes = null
+                sendRequestId =
+                    BluetoothHidManager.send(context, ordered[which].device, scancodes)
             }
             .setNegativeButton(android.R.string.cancel) { _, _ ->
-                scancodes.fill(0)
+                pendingSendScancodes?.fill(0)
+                pendingSendScancodes = null
             }
-            .setOnCancelListener { scancodes.fill(0) }
+            .setOnDismissListener {
+                // Covers cancel, back, outside tap and the window going away with the activity:
+                // a credential in scancode form must not sit on the heap after the picker is gone.
+                pendingSendScancodes?.fill(0)
+                pendingSendScancodes = null
+            }
             .show()
     }
 
     private fun observeBluetoothHidResults() {
-        BluetoothHidManager.lastSendResult.observe(viewLifecycleOwner) { result ->
-            if (result == null) return@observe
+        BluetoothHidManager.sendResults.observe(viewLifecycleOwner) { results ->
+            // Only the send this screen asked for. An older result belongs to a screen that is
+            // already gone and must not surface here as a message about this entry.
+            val result = results[sendRequestId] ?: return@observe
             templateView.setSendInProgress(false)
 
-            val message = when (result.status) {
-                BluetoothHidManager.SendStatus.SENT -> null
-                BluetoothHidManager.SendStatus.NO_DEVICE_SELECTED ->
-                    getString(R.string.bluetooth_hid_error_no_device)
-                BluetoothHidManager.SendStatus.NOT_CONNECTED ->
-                    getString(R.string.bluetooth_hid_error_not_connected)
-                BluetoothHidManager.SendStatus.CONNECT_TIMEOUT ->
-                    getString(R.string.bluetooth_hid_error_connect_timeout)
-                BluetoothHidManager.SendStatus.REFUSED_BY_STACK ->
-                    getString(R.string.bluetooth_hid_error_refused)
-                BluetoothHidManager.SendStatus.PROFILE_UNAVAILABLE ->
-                    getString(R.string.bluetooth_hid_error_unavailable)
-                BluetoothHidManager.SendStatus.UNMAPPED_CHARACTERS ->
-                    resources.getQuantityString(
-                        R.plurals.bluetooth_hid_error_unmapped,
-                        result.unmappedCount,
-                        result.unmappedCount
-                    )
+            result.toUserMessage(requireContext())?.let {
+                showBluetoothMessage(it, isError = true)
             }
-            message?.let { showBluetoothMessage(it, isError = true) }
-            BluetoothHidManager.consumeResult()
+            BluetoothHidManager.consumeResult(sendRequestId)
         }
     }
 
@@ -406,6 +421,8 @@ class EntryFragment: DatabaseFragment() {
     }
 
     companion object {
+
+        private const val STATE_SEND_REQUEST_ID = "bluetooth_hid_send_request"
 
         fun getInstance(): EntryFragment {
             return EntryFragment().apply {

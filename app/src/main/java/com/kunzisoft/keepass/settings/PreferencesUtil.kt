@@ -669,8 +669,11 @@ object PreferencesUtil {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val stored = prefs.getString(context.getString(R.string.bluetooth_hid_speed_key),
             context.getString(R.string.bluetooth_hid_speed_default))
-        return stored?.toLongOrNull()
+        val parsed = stored?.toLongOrNull()
             ?: context.getString(R.string.bluetooth_hid_speed_default).toLong()
+        // A restored or hand-edited preference must not turn into a stalled transmit thread:
+        // the keyboard QoS record gives 12 ms per report, and 1 s per report is already absurd.
+        return parsed.coerceIn(12, 1_000)
     }
 
     fun isBluetoothHidAppendEnterEnabled(context: Context): Boolean {

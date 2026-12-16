@@ -581,6 +581,12 @@
     <string name="bluetooth_hid_error_no_computers">No computers added yet. Add one in Settings, Bluetooth keyboard.</string>
     <string name="bluetooth_hid_device_default">Default · %1$s</string>
     <string name="bluetooth_hid_choose_computer">Type into which computer?</string>
+    <string name="bluetooth_hid_clipboard">Type clipboard</string>
+    <string name="bluetooth_hid_clipboard_summary">Type what is on the clipboard to a computer. Line breaks are typed as Enter, and nothing is added at the end</string>
+    <string name="bluetooth_hid_clipboard_empty">The clipboard has no text</string>
+    <string name="bluetooth_hid_clipboard_too_long">Too long to type: the clipboard has %1$d characters, the most that can be typed is %2$d</string>
+    <string name="bluetooth_hid_clipboard_choose">Type the clipboard (%1$d characters) on which computer?</string>
+    <string name="bluetooth_hid_clipboard_locked">Unlock your database to type the clipboard</string>
     <!-- OTP QR scanning -->
     <string name="otp_scan_qr">Scan QR code</string>
     <string name="otp_scan_qr_prompt">Point the camera at the two-factor QR code</string>
@@ -612,6 +618,10 @@
     <string name="bluetooth_hid_error_connect_timeout">The computer did not respond</string>
     <string name="bluetooth_hid_error_refused">The Bluetooth connection dropped the keystrokes</string>
     <string name="bluetooth_hid_error_unavailable">Bluetooth keyboard unavailable on this device</string>
+    <string name="bluetooth_hid_error_stack_stuck">The phone\'s Bluetooth keyboard link is stuck. Turn Bluetooth off and on, then try again</string>
+    <string name="bluetooth_hid_error_disabled">Bluetooth keyboard is switched off in Settings</string>
+    <string name="bluetooth_hid_error_busy">Wait for the typing already in progress to finish</string>
+    <string name="bluetooth_hid_error_bluetooth_off">Bluetooth was switched off</string>
     <plurals name="bluetooth_hid_error_unmapped">
         <item quantity="one">Nothing was typed: %1$d character cannot be produced by the selected keyboard layout</item>
         <item quantity="other">Nothing was typed: %1$d characters cannot be produced by the selected keyboard layout</item>

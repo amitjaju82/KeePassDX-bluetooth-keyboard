@@ -1,6 +1,6 @@
 # KeePassDX-BT — Bluetooth Keyboard Auto-Type
 
-**Current version: 4.5.2-bt1** &nbsp;·&nbsp; based on [KeePassDX 4.5.2](https://github.com/Kunzisoft/KeePassDX/releases/tag/4.5.2)
+**Current version: 4.5.2-bt2** &nbsp;·&nbsp; based on [KeePassDX 4.5.2](https://github.com/Kunzisoft/KeePassDX/releases/tag/4.5.2)
 &nbsp;·&nbsp; [**Download the APK**](https://github.com/amitjaju82/KeePassDX-bluetooth-keyboard/releases/latest)
 
 A fork of [KeePassDX](https://github.com/Kunzisoft/KeePassDX) that lets your phone **type your
@@ -37,6 +37,7 @@ digits, so it stays ordered against upstream and leaves room for rebases onto la
 
 | Version | Based on | Notes |
 |---|---|---|
+| 4.5.2-bt2 | KeePassDX 4.5.2 | Fixes the keyboard getting stuck until the computer was re-paired; adds Type clipboard |
 | 4.5.2-bt1 | KeePassDX 4.5.2 | First release: Bluetooth keyboard auto-type, plus QR scanning for one-time passwords |
 
 ## Why this exists
@@ -86,6 +87,9 @@ entry field ──▶ scancodes for the chosen layout ──▶ HID reports ─�
   keyboard and zeroes the pending keystrokes
 - **Nothing is half-typed.** If the selected layout cannot produce a character, the send is
   refused with a count rather than typing a partial password
+- **Type clipboard**, a button on the Bluetooth keyboard settings screen: types whatever is on
+  the clipboard to a computer you pick. Line breaks are typed as Enter, tabs as Tab, nothing is
+  added at the end, and the text is limited to 2,000 characters. It needs an unlocked database
 - Everything else in KeePassDX — clipboard, Magikeyboard, Autofill — is **untouched**
 
 ### Also added: QR scanning for one-time passwords
@@ -145,17 +149,23 @@ Tapping a computer offers:
 
 | | |
 |---|---|
-| **Connect now** | Bring the link up without sending anything, useful when first pairing |
+| **Connect now** | Bring the link up without sending anything, useful when first pairing. The keyboard is put away after 90 seconds with nothing to type |
 | **Use this computer by default** | Offered first in the send picker, and marked *Default* |
 | **Remove from my computers** | Drops it from the send list but leaves the Bluetooth pairing alone, so you can still use the device for other things |
 | **Forget this computer** | Removes it from the list *and* unpairs it |
 
 The first computer you add becomes the default automatically.
 
+**If sends stop working:** the message says what went wrong. "The computer did not respond" means
+the phone could not complete the link: check the computer is awake, in range, and has Bluetooth
+on. "The phone's Bluetooth keyboard link is stuck" means the phone's own Bluetooth state is
+wedged: turn Bluetooth off and on. There is no need to remove the pairing.
+
 ## Security notes
 
-- Keystrokes are held as a `CharArray`/`ByteArray` and zeroed after transmission, never
-  materialised as an immutable `String`
+- Entry values are held as a `CharArray`/`ByteArray` and zeroed after transmission, never
+  materialised as an immutable `String` by this feature. Clipboard text is already a `String`
+  held by the system; the keystrokes made from it are zeroed the same way
 - The pending payload lives in-process and is never placed in an `Intent` extra, which would
   serialise a credential into a `Parcel` across a Binder
 - A send only ever transmits to the computer that request selected; another host attaching

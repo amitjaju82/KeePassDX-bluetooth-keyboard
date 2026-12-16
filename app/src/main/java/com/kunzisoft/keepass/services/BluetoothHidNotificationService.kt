@@ -72,6 +72,24 @@ class BluetoothHidNotificationService : LockNotificationService() {
     private var pendingDevice: BluetoothDevice? = null
     private var connectWatchdog: Runnable? = null
 
+    /** True once the stack has taken the pending connect: CONNECTING or CONNECTED for it. */
+    private var connectTakenByStack = false
+    private var ackWatchdog: Runnable? = null
+
+    /** Request for which the HID link was already reset, or 0. One reset per request. */
+    private var resetForRequestId = 0
+
+    private var lastStartId = 0
+
+    /** Stops a service left running by "Add a computer" or "Connect now", with nothing to do. */
+    private var idleWatchdog: Runnable? = null
+
+    /**
+     * True while the worker owns the HID link. A second send is refused rather than allowed to
+     * change the computer underneath it: that is how a credential would reach the wrong machine.
+     */
+    private var transmissionActive = false
+
     override fun retrieveChannelId(): String = CHANNEL_BLUETOOTH_HID_ID
 
     override fun retrieveChannelName(): String = getString(R.string.bluetooth_hid_title)
@@ -82,6 +100,10 @@ class BluetoothHidNotificationService : LockNotificationService() {
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                     Log.i(TAG, "Bluetooth switched off, stopping the HID service")
+                    // The screen that asked stays open, so it needs to hear the send is over.
+                    if (pendingRequestId != 0) {
+                        finishRequest(pendingRequestId, SendStatus.BLUETOOTH_OFF)
+                    }
                     stopService()
                 }
             }
@@ -108,24 +130,39 @@ class BluetoothHidNotificationService : LockNotificationService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
 
         startForegroundCompat(notificationId, buildServiceNotification(),
             NotificationServiceType.BLUETOOTH_HID)
+
+        if (!PreferencesUtil.isBluetoothHidEnabled(this)) {
+            // The toggle can be switched off while an entry screen is still open.
+            Log.w(TAG, "Bluetooth keyboard is switched off")
+            if (intent?.action == ACTION_SEND) {
+                finishRequest(intent.getIntExtra(EXTRA_REQUEST_ID, 0), SendStatus.DISABLED)
+            }
+            stopService()
+            return START_NOT_STICKY
+        }
 
         ensureHidAppRegistered()
 
         when (intent?.action) {
             ACTION_START -> {
                 // Registration above is the whole job.
+                armIdleWatchdog()
             }
             ACTION_PAIR -> {
                 intentDevice(intent)?.let { pairAsKeyboard(it) }
+                armIdleWatchdog()
             }
             ACTION_SEND -> {
                 val device = intentDevice(intent)
                 val requestId = intent.getIntExtra(EXTRA_REQUEST_ID, 0)
                 if (device == null) {
                     finishRequest(requestId, SendStatus.NO_DEVICE_SELECTED)
+                } else if (pendingRequestId != 0 || transmissionActive) {
+                    finishRequest(requestId, SendStatus.BUSY)
                 } else {
                     startSend(device, requestId)
                 }
@@ -176,6 +213,8 @@ class BluetoothHidNotificationService : LockNotificationService() {
      */
     private fun startSend(device: BluetoothDevice, requestId: Int) {
         cancelWatchdog()
+        cancelIdleWatchdog()
+        connectTakenByStack = false
         pendingRequestId = requestId
         pendingDevice = device
         BluetoothHidManager.setLinkState(LinkState.CONNECTING)
@@ -183,8 +222,16 @@ class BluetoothHidNotificationService : LockNotificationService() {
         // One watchdog covers registering, connecting and typing.
         connectWatchdog = Runnable {
             if (pendingRequestId == requestId) {
-                Log.w(TAG, "host did not attach within ${CONNECT_TIMEOUT_MS}ms")
-                finishRequest(requestId, SendStatus.CONNECT_TIMEOUT)
+                if (connectTakenByStack) {
+                    Log.w(TAG, "host did not attach within ${CONNECT_TIMEOUT_MS}ms")
+                } else {
+                    Log.w(TAG, "the stack never took the connect request")
+                }
+                finishRequest(
+                    requestId,
+                    if (connectTakenByStack) SendStatus.CONNECT_TIMEOUT
+                    else SendStatus.STACK_STUCK
+                )
             }
         }.also { mainHandler.postDelayed(it, CONNECT_TIMEOUT_MS) }
 
@@ -192,6 +239,52 @@ class BluetoothHidNotificationService : LockNotificationService() {
             hidDeviceController.requestConnect(device)
         }
         // Otherwise onAppStatusChanged(true) picks it up as soon as the SDP record is live.
+        armAckWatchdog(requestId)
+    }
+
+    /**
+     * A connect the stack accepts is acknowledged within milliseconds. If none comes, the HID
+     * link was left half open by an earlier teardown and the stack will refuse every connect
+     * until the bond is removed or Bluetooth restarts, so the link is reset once instead.
+     */
+    private fun armAckWatchdog(requestId: Int) {
+        cancelAckWatchdog()
+        if (resetForRequestId == requestId) return
+        ackWatchdog = Runnable {
+            if (pendingRequestId == requestId && !connectTakenByStack) {
+                val device = pendingDevice
+                if (device != null && hidDeviceController.recoverConnect(device)) {
+                    resetForRequestId = requestId
+                    Log.w(TAG, "stack did not take the connect, HID link reset")
+                }
+                armAckWatchdog(requestId)
+            }
+        }.also { mainHandler.postDelayed(it, CONNECT_ACK_TIMEOUT_MS) }
+    }
+
+    private fun cancelAckWatchdog() {
+        ackWatchdog?.let { mainHandler.removeCallbacks(it) }
+        ackWatchdog = null
+    }
+
+    /**
+     * "Add a computer" and "Connect now" register the keyboard and bring the link up without
+     * sending anything. Without this the phone would stay a keyboard until the next lock or
+     * send: pair, let the user confirm, then put the keyboard away.
+     */
+    private fun armIdleWatchdog() {
+        cancelIdleWatchdog()
+        idleWatchdog = Runnable {
+            if (pendingRequestId == 0) {
+                Log.i(TAG, "nothing to type, putting the keyboard away")
+                stopService()
+            }
+        }.also { mainHandler.postDelayed(it, IDLE_TIMEOUT_MS) }
+    }
+
+    private fun cancelIdleWatchdog() {
+        idleWatchdog?.let { mainHandler.removeCallbacks(it) }
+        idleWatchdog = null
     }
 
     /** Resume a send that was waiting for the HID app to finish registering. */
@@ -207,10 +300,10 @@ class BluetoothHidNotificationService : LockNotificationService() {
      * Stopping the service unregisters the SDP record through stopService(), which is what
      * actually makes the phone stop presenting itself as a keyboard.
      */
-    private fun teardownAfterSend() {
+    private fun teardownAfterSend(startId: Int) {
         mainHandler.postDelayed({
-            if (pendingRequestId != 0) {
-                // A newer send arrived while this one was settling; leave it alone.
+            if (pendingRequestId != 0 || transmissionActive || lastStartId != startId) {
+                // A newer command arrived while this one was settling; leave it alone.
                 return@postDelayed
             }
             try {
@@ -218,20 +311,27 @@ class BluetoothHidNotificationService : LockNotificationService() {
             } catch (e: Exception) {
                 Log.w(TAG, "disconnect failed", e)
             }
-            stopService()
+            // Stop only if this is still the latest command. onDestroy releases the HID app
+            // and zeroes any payload that is still waiting.
+            if (!stopSelfResult(startId)) {
+                Log.i(TAG, "a newer command arrived, the service stays up")
+            }
         }, POST_SEND_SETTLE_MS)
     }
 
     private fun transmitPending(requestId: Int) {
         val payload = BluetoothHidManager.takePayload(requestId)
         if (payload == null) {
-            // Superseded by a newer request, or already consumed.
+            // Superseded, or already consumed. Still finish, so the UI is not left waiting.
+            Log.w(TAG, "nothing to transmit for this request")
+            finishRequest(requestId, SendStatus.REFUSED_BY_STACK)
             return
         }
 
         // Read on the main thread; the worker below must not touch preferences.
         val reportDelayMs = PreferencesUtil.getBluetoothHidReportDelayMs(this)
 
+        transmissionActive = true
         val queued = transmitHandler?.post {
             try {
                 // A freshly established HID link is not ready for input reports the instant
@@ -256,13 +356,19 @@ class BluetoothHidNotificationService : LockNotificationService() {
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 finishRequest(requestId, SendStatus.REFUSED_BY_STACK)
+            } catch (e: Exception) {
+                // A failing proxy must not leave the link up and the UI waiting forever.
+                Log.e(TAG, "transmission failed", e)
+                finishRequest(requestId, SendStatus.REFUSED_BY_STACK)
             } finally {
                 // The payload is the credential in keystroke form; do not leave it on the heap.
                 payload.fill(0)
+                mainHandler.post { transmissionActive = false }
             }
         } ?: false
 
         if (!queued) {
+            transmissionActive = false
             // No transmit thread, or its looper is already shutting down.
             payload.fill(0)
             finishRequest(requestId, SendStatus.PROFILE_UNAVAILABLE)
@@ -277,16 +383,18 @@ class BluetoothHidNotificationService : LockNotificationService() {
                 pendingRequestId = 0
                 pendingDevice = null
                 cancelWatchdog()
+                cancelAckWatchdog()
             }
             if (status != SendStatus.SENT) {
-                BluetoothHidManager.discardPayload()
+                // Only this request's payload. A newer request's keystrokes are not ours to wipe.
+                BluetoothHidManager.discardPayload(requestId)
             }
             BluetoothHidManager.publishResult(SendResult(requestId, status, unmapped))
 
             // Connect, type, disconnect - the link is never held open between sends, whether
             // the send succeeded or failed.
             if (wasCurrent) {
-                teardownAfterSend()
+                teardownAfterSend(lastStartId)
             }
         }
     }
@@ -306,12 +414,23 @@ class BluetoothHidNotificationService : LockNotificationService() {
             if (pluggedIn) {
                 // A send may have arrived before the SDP record was live.
                 resumePendingSend()
+                if (pendingRequestId != 0) {
+                    armAckWatchdog(pendingRequestId)
+                }
             } else {
                 BluetoothHidManager.discardPayload()
             }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
+            val target = pendingDevice
+            if (device != null && target != null && device.address == target.address &&
+                (state == BluetoothProfile.STATE_CONNECTING ||
+                    state == BluetoothProfile.STATE_CONNECTED)
+            ) {
+                connectTakenByStack = true
+                cancelAckWatchdog()
+            }
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     BluetoothHidManager.setLinkState(LinkState.CONNECTED, safeDeviceName(device))
@@ -337,6 +456,10 @@ class BluetoothHidNotificationService : LockNotificationService() {
                     )
                 }
             }
+            if (pendingRequestId == 0) {
+                // A link brought up by "Connect now" and dropped again counts as activity.
+                armIdleWatchdog()
+            }
         }
 
         override fun onInterruptData(
@@ -353,6 +476,16 @@ class BluetoothHidNotificationService : LockNotificationService() {
                 registered = false
                 BluetoothHidManager.setLinkState(LinkState.STOPPED)
             }
+        }
+
+        override fun onRegistrationRefused() {
+            // Only one app can own the HID device role, and it has to be in the foreground.
+            // Report that instead of waiting ten seconds and blaming the computer.
+            Log.e(TAG, "the stack refused to register the keyboard")
+            if (pendingRequestId != 0) {
+                finishRequest(pendingRequestId, SendStatus.PROFILE_UNAVAILABLE)
+            }
+            stopService()
         }
     }
 
@@ -377,6 +510,8 @@ class BluetoothHidNotificationService : LockNotificationService() {
 
     private fun releaseHid() {
         cancelWatchdog()
+        cancelAckWatchdog()
+        cancelIdleWatchdog()
         pendingRequestId = 0
         pendingDevice = null
         if (listenerRegistered) {
@@ -435,6 +570,18 @@ class BluetoothHidNotificationService : LockNotificationService() {
          * report is on the wire before the connection goes away.
          */
         private const val POST_SEND_SETTLE_MS = 400L
+
+        /**
+         * How long to give the stack to acknowledge a connect before treating the HID link as
+         * stuck. A healthy stack answers in well under 100 ms.
+         */
+        private const val CONNECT_ACK_TIMEOUT_MS = 1_500L
+
+        /**
+         * How long the keyboard may sit registered with nothing to type, after "Add a computer"
+         * or "Connect now". Long enough to find the computer and confirm the pairing.
+         */
+        private const val IDLE_TIMEOUT_MS = 90_000L
 
         private const val CHANNEL_BLUETOOTH_HID_ID =
             "com.kunzisoft.keepass.notification.channel.bluetoothhid"

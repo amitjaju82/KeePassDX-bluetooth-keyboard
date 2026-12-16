@@ -1,6 +1,7 @@
 package net.tjado.bluetooth;
 
 import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.util.Log;
 
@@ -34,8 +35,12 @@ public final class BluetoothDeviceWrapper {
         devType = type;
         devName = device.getName();
         devAddress = device.getAddress();
-        String devMajorDeviceClass = Integer.toString(device.getBluetoothClass().getMajorDeviceClass());
-        String devDeviceClass = Integer.toString(device.getBluetoothClass().getDeviceClass());
+        // The class is not always cached, and null used to crash the whole device list here.
+        BluetoothClass bluetoothClass = device.getBluetoothClass();
+        String devMajorDeviceClass = bluetoothClass != null
+                ? Integer.toString(bluetoothClass.getMajorDeviceClass()) : "unknown";
+        String devDeviceClass = bluetoothClass != null
+                ? Integer.toString(bluetoothClass.getDeviceClass()) : "unknown";
         devString = devName + devAddress + devMajorDeviceClass + devDeviceClass;
     }
 
@@ -75,14 +80,25 @@ public final class BluetoothDeviceWrapper {
         }
 
         final BluetoothDeviceWrapper other = (BluetoothDeviceWrapper) obj;
-        if ((this.devName == null) ? (other.getName() != null) : !this.devName.equals(other.getName())) {
-            return false;
-        }
 
+        // A computer is its address. Its name can change, or not be cached at all.
         return this.devAddress.equals(other.getAddress());
     }
 
+    /**
+     * The key a chosen computer is stored under: its Bluetooth address.
+     *
+     * <p>Kept under the name getHash() for compatibility with the Authorizer-derived callers.
+     * The first release hashed the name and class in as well, which made a renamed computer -
+     * or one whose name was not cached - vanish from the list. The address is the only stable
+     * part, and this is a private preferences file, so hashing bought nothing.
+     */
     public String getHash() {
+        return devAddress;
+    }
+
+    /** The key the first release stored this device under. Used only to migrate that entry. */
+    public String getLegacyHash() {
         String devHash;
         try {
             MessageDigest messageDigest = MessageDigest.getInstance("SHA-256");

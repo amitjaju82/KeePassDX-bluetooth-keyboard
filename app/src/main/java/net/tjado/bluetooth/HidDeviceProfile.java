@@ -164,6 +164,38 @@ public class HidDeviceProfile {
     }
 
     /**
+     * Drop any HID connection or connection attempt to the device, so the link is at rest.
+     *
+     * <p>Unlike {@link #disconnect(BluetoothDevice)} this is not gated on the device's cached
+     * UUIDs: the device was chosen by the user, and a link that is being reset has to be reset
+     * whatever the phone happens to know about the device.
+     *
+     * @return true if the stack took the request.
+     */
+    @MainThread
+    boolean resetConnection(BluetoothDevice device) {
+        if (service == null || device == null) {
+            Log.w(TAG, "resetConnection: no service or device");
+            return false;
+        }
+        return service.disconnect(device);
+    }
+
+    /**
+     * Request the connection without the UUID check of {@link #connect(BluetoothDevice)}.
+     *
+     * @return true if the stack took the request.
+     */
+    @MainThread
+    boolean connectUnconditionally(BluetoothDevice device) {
+        if (service == null || device == null) {
+            Log.w(TAG, "connectUnconditionally: no service or device");
+            return false;
+        }
+        return service.connect(device);
+    }
+
+    /**
      * Get all devices that are in the "Connected" state.
      *
      * @return Connected devices list.

@@ -22,10 +22,12 @@
         <include domain="sharedpref" path="."/>
         <include domain="database" path="."/>
         <exclude domain="database" path="com.kunzisoft.keepass.database"/>
+        <exclude domain="sharedpref" path="keepassdx_hid_bt.xml"/>
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="."/>
         <include domain="database" path="."/>
         <exclude domain="database" path="com.kunzisoft.keepass.database"/>
+        <exclude domain="sharedpref" path="keepassdx_hid_bt.xml"/>
     </device-transfer>
 </data-extraction-rules>

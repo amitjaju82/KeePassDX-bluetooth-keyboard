@@ -152,6 +152,7 @@
     </string-array>
     <string name="bluetooth_hid_scan_key" translatable="false">bluetooth_hid_scan_key</string>
     <string name="bluetooth_hid_candidates_key" translatable="false">bluetooth_hid_candidates_key</string>
+    <string name="bluetooth_hid_clipboard_key" translatable="false">bluetooth_hid_clipboard_key</string>
     <!-- Values must match net.tjado.authorizer.HidKeyboardOutput.Language names exactly,
          they are resolved with Language.valueOf(). -->
     <string-array name="bluetooth_hid_layout_values" translatable="false">

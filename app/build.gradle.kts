@@ -28,8 +28,8 @@ android {
         // Fork versioning: <upstream version>-bt<fork release>. The version code keeps the
         // upstream numbering and adds the fork release in the last two digits, so it stays
         // ordered against upstream and leaves room for upstream rebases.
-        versionCode = 45200_01
-        versionName = "4.5.2-bt1"
+        versionCode = 45200_02
+        versionName = "4.5.2-bt2"
         multiDexEnabled = true
 
         testApplicationId = "com.kunzisoft.keepass.tests"

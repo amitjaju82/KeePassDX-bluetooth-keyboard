@@ -44,7 +44,14 @@ public class HidDeviceController
 
     /** Compound interface that listens to both device and service state changes. */
     public interface ProfileListener
-            extends HidDeviceApp.DeviceStateListener, HidDeviceProfile.ServiceStateListener {}
+            extends HidDeviceApp.DeviceStateListener, HidDeviceProfile.ServiceStateListener {
+
+        /**
+         * The stack refused to register the keyboard: another app owns the HID device role, or
+         * this app was not in the foreground. The caller must not wait for a connection.
+         */
+        default void onRegistrationRefused() {}
+    }
 
     static final class InstanceHolder {
         static final HidDeviceController INSTANCE = createInstance();
@@ -75,13 +82,23 @@ public class HidDeviceController
 
     private boolean registerAppReturnStatus;
 
+    /**
+     * Address of the connect request the stack has acknowledged with a CONNECTING callback, or
+     * null. A DISCONNECTED for an acknowledged request means the attempt was made and failed;
+     * for an unacknowledged one it only means the previous link went down.
+     */
+    @Nullable
+    private String acknowledgedRequest;
+
     private int currentMode = Constants.MODE_KEYBOARD;
 
     /**
      * @param hidDeviceApp HID Device App interface.
      * @param hidDeviceProfile Interface to manage paired HID Host devices.
+     *
+     * Package-private so tests can supply fake app and profile layers.
      */
-    private HidDeviceController(HidDeviceApp hidDeviceApp, HidDeviceProfile hidDeviceProfile) {
+    HidDeviceController(HidDeviceApp hidDeviceApp, HidDeviceProfile hidDeviceProfile) {
         this.hidDeviceApp = hidDeviceApp;
         this.hidDeviceProfile = hidDeviceProfile;
     }
@@ -157,6 +174,12 @@ public class HidDeviceController
                 return;
             }
 
+            // Rest the link before the SDP record goes away. unregisterApp() makes the stack
+            // drop its HID L2CAP registrations, and a channel that is still connecting is then
+            // released without telling the HID layer, which refuses every later connect until
+            // the bond is removed or Bluetooth restarts.
+            restLinkLocked();
+
             hidDeviceApp.unregisterDeviceListener();
 
             for (BluetoothDevice device : hidDeviceProfile.getConnectedDevices()) {
@@ -170,7 +193,70 @@ public class HidDeviceController
 
             connectedDevice = null;
             waitingForDevice = null;
+            acknowledgedRequest = null;
             isAppRegistered = false;
+        }
+    }
+
+    /**
+     * Ask the stack to drop whatever HID connection state it holds for the device a connect was
+     * requested for, then request the connect again.
+     *
+     * <p>Used when the stack never acknowledged a connect: that is the signature of a HID link
+     * left half open by an earlier teardown, which the stack refuses to reconnect until the bond
+     * is removed or Bluetooth restarts. disconnect() is its way out: for a connection attempt
+     * still in flight it resets that state itself.
+     *
+     * @return true if the reset and the new request were issued.
+     */
+    @MainThread
+    public boolean recoverConnect(BluetoothDevice device) {
+        if (device == null) {
+            return false;
+        }
+        synchronized (lock) {
+            boolean waiting = isWaitingFor(device);
+            boolean connected = connectedDevice != null && connectedDevice.equals(device);
+            if (!isAppRegistered || (!waiting && !connected)) {
+                return false;
+            }
+            // Another computer's link is still up or dropping. Re-plugging the target now
+            // would relabel that link as the target's, and the keystrokes would go there.
+            for (BluetoothDevice busy : hidDeviceProfile.getDevicesMatchingConnectionStates(
+                    new int[] {
+                        BluetoothProfile.STATE_CONNECTED,
+                        BluetoothProfile.STATE_CONNECTING,
+                        BluetoothProfile.STATE_DISCONNECTING
+                    })) {
+                if (busy != null && !busy.equals(device)) {
+                    Log.w(TAG, "recoverConnect: another computer's link is still up, waiting");
+                    return false;
+                }
+            }
+            Log.w(TAG, "recoverConnect: the stack never took the connect, resetting the link");
+            acknowledgedRequest = null;
+            connectedDevice = null;
+            waitingForDevice = device;
+            if (!hidDeviceProfile.resetConnection(device)) {
+                // The stack did not take the reset, so the link is not known to be at rest.
+                return false;
+            }
+            // Not updateDeviceList(): the stack may still list the device as disconnecting.
+            hidDeviceProfile.connectUnconditionally(device);
+            return true;
+        }
+    }
+
+    private boolean isWaitingFor(@Nullable BluetoothDevice device) {
+        return device != null && waitingForDevice != null
+                && waitingForDevice.equals(device);
+    }
+
+    /** Bring any connection or connection attempt to the requested device to rest. */
+    private void restLinkLocked() {
+        BluetoothDevice device = waitingForDevice != null ? waitingForDevice : connectedDevice;
+        if (device != null) {
+            hidDeviceProfile.resetConnection(device);
         }
     }
 
@@ -196,11 +282,12 @@ public class HidDeviceController
      */
     @MainThread
     public boolean requestConnect(BluetoothDevice device) {
-        String deviceName = device != null ? device.getName() : "null";
-        Log.i(TAG, "requestConnect: " + deviceName);
+        // No name in the log: device identifiers are not logged in this fork.
+        Log.i(TAG, "requestConnect: " + (device != null));
 
         synchronized (lock) {
             waitingForDevice = device;
+            acknowledgedRequest = null;
             if (!isAppRegistered) {
                 // Request will be fulfilled as soon the as app becomes registered.
                 Log.e(TAG, "App Is Not Registered");
@@ -333,8 +420,11 @@ public class HidDeviceController
                         } else {
                             registerAppReturnStatus = hidDeviceApp.registerApp(proxy, currentMode);
                             Log.i(TAG, "Internal profileListener - registerApp return value: " + registerAppReturnStatus);
-                            if(isAppRegistered && registerAppReturnStatus == false) {
-                                Log.i(TAG, "Internal profileListener - isAppRegistered state: " + isAppRegistered);
+                            if (!registerAppReturnStatus) {
+                                Log.e(TAG, "the stack refused to register the keyboard");
+                                for (ProfileListener listener : listeners) {
+                                    listener.onRegistrationRefused();
+                                }
                             }
                         }
 
@@ -356,10 +446,17 @@ public class HidDeviceController
                             // must be an incoming one. In that case, we shouldn't try to disconnect
                             // from it.
                             waitingForDevice = device;
+                        } else if (state == BluetoothProfile.STATE_CONNECTING) {
+                            if (isWaitingFor(device)) {
+                                // The stack has taken the request and is paging the host.
+                                acknowledgedRequest = device.getAddress();
+                            }
                         } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
-                            // If we are disconnected from a device we are waiting to connect to, we
-                            // ran into a timeout and should no longer try to connect.
-                            if (device == waitingForDevice) {
+                            // An attempt the stack made for us has ended without a connection:
+                            // stop here. Re-issuing the connect on every DISCONNECTED paged a
+                            // host that is off or asleep until the service was torn down.
+                            if (isWaitingFor(device)
+                                    && device.getAddress().equals(acknowledgedRequest)) {
                                 waitingForDevice = null;
                             }
                         }
@@ -388,7 +485,7 @@ public class HidDeviceController
 
                         if (registered && waitingForDevice != null) {
                             // Fulfill the postponed request to connect.
-                            Log.d(TAG, "Fulfill the postponed request to connect: " + waitingForDevice.getName());
+                            Log.d(TAG, "Fulfill the postponed request to connect");
                             requestConnect(waitingForDevice);
                         }
                     }
@@ -426,7 +523,7 @@ public class HidDeviceController
                 if (device.equals(waitingForDevice) || device.equals(connectedDevice)) {
                     connected = device;
                 } else {
-                    Log.i(TAG, "updateDeviceList: disconnecting device: " + device.getName());
+                    Log.i(TAG, "updateDeviceList: disconnecting a device that is not the target");
                     hidDeviceProfile.disconnect(device);
                     SystemClock.sleep(50);
                 }
@@ -439,14 +536,18 @@ public class HidDeviceController
                                 BluetoothProfile.STATE_CONNECTING,
                                 BluetoothProfile.STATE_DISCONNECTING
                         });
-            if (connectionStateDevices.isEmpty() && waitingForDevice != null) {
+            if (connectionStateDevices.isEmpty() && waitingForDevice != null
+                    && acknowledgedRequest == null) {
+                // Not while the stack is already on it: a second request for an attempt in
+                // flight is refused.
                 hidDeviceProfile.connect(waitingForDevice);
             } else if(waitingForDevice == null) {
                 Log.i(TAG, "updateDeviceList: waitingForDevice is null");
             } else {
                 Log.i(TAG, "updateDeviceList: getDevicesMatchingConnectionStates is not empty: " );
                 for (BluetoothDevice device : connectionStateDevices) {
-                    Log.i(TAG, "updateDeviceList: still connected device: " + device.getName());
+                    Log.i(TAG, "updateDeviceList: a link is still up: " +
+                            (device.equals(waitingForDevice) ? "the target" : "another device"));
                 }
             }
 

@@ -125,11 +125,11 @@ public class HidKeyboardOutput {
      * of the array and can zero it, which is impossible with an immutable String.
      */
     public Conversion convert(char[] text) {
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        ZeroingOutputStream outputStream = new ZeroingOutputStream();
         List<Character> unmapped = new ArrayList<>();
 
         if (text == null) {
-            return new Conversion(outputStream.toByteArray(), unmapped);
+            return new Conversion(outputStream.take(), unmapped);
         }
 
         for (int i = 0; i < text.length; i++) {
@@ -148,7 +148,17 @@ public class HidKeyboardOutput {
             Log.w(TAG, unmapped.size() + " character(s) have no mapping in the active layout");
         }
 
-        return new Conversion(outputStream.toByteArray(), unmapped);
+        return new Conversion(outputStream.take(), unmapped);
+    }
+
+    /** An output buffer whose backing array does not keep a copy of the scancodes. */
+    private static final class ZeroingOutputStream extends ByteArrayOutputStream {
+        byte[] take() {
+            byte[] result = toByteArray();
+            java.util.Arrays.fill(buf, (byte) 0);
+            reset();
+            return result;
+        }
     }
 
     /**

@@ -2,7 +2,6 @@ package net.tjado.bluetooth;
 
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
@@ -45,12 +44,13 @@ public class BluetoothDeviceListing {
 
         for (BluetoothDevice device : pairedDevices) {
             if (HidDeviceProfile.isProfileSupported(device)) {
-                BluetoothClass devClass = device.getBluetoothClass();
                 BluetoothDeviceWrapper deviceWrapped = new BluetoothDeviceWrapper(device);
+                migrateLegacyKey(deviceWrapped);
                 deviceWrapped.setType(hidPreferences.getString(deviceWrapped.getHash(), HID_UNKNOWN_HOST));
                 deviceWrapped.setDefault(isHidDefaultDevice(deviceWrapped));
 
-                logd("Bluetooth device: " + device + " is of class: " + devClass.getMajorDeviceClass());
+                // No device name or address in the log, and no class to dereference: neither is
+                // guaranteed to be cached.
                 logd("Device Type:" + deviceWrapped.getType());
 
                 availableDevices.add(deviceWrapped);
@@ -91,9 +91,35 @@ public class BluetoothDeviceListing {
         return availableDevices;
     }
 
+    /**
+     * Move a computer stored under the old name-and-class hash to its address key.
+     *
+     * <p>Done on read, so an upgrade keeps the computers the user had already added instead of
+     * showing an empty list until each one is added again. The hash cannot be reversed, so the
+     * match is made by hashing the device that is actually bonded.
+     */
+    private void migrateLegacyKey(BluetoothDeviceWrapper device) {
+        if (device == null || hidPreferences.contains(device.getHash())) {
+            return;
+        }
+        String legacyKey = device.getLegacyHash();
+        String type = hidPreferences.getString(legacyKey, null);
+        if (type == null) {
+            return;
+        }
+        SharedPreferences.Editor editor = hidPreferences.edit()
+                .putString(device.getHash(), type)
+                .remove(legacyKey);
+        if (legacyKey.equals(hidPreferences.getString(HID_PREFERRED_HOST, null))) {
+            editor.putString(HID_PREFERRED_HOST, device.getHash());
+        }
+        editor.apply();
+    }
+
     public boolean cacheHidDefaultDevice(BluetoothDevice device) {
-        if (device != null && HidDeviceProfile.isProfileSupported(device)
-                && device.getBondState() == BluetoothDevice.BOND_BONDED) {
+        // Not gated on the bond: a computer just discovered and added is the default right
+        // away, before the pairing has finished. The send picker only offers bonded devices.
+        if (device != null && HidDeviceProfile.isProfileSupported(device)) {
             return saveHidPreference(device, HID_PREFERRED_HOST);
         }
         return false;
@@ -113,6 +139,7 @@ public class BluetoothDeviceListing {
     public String getDeviceType(BluetoothDevice device) {
         if (device != null) {
             BluetoothDeviceWrapper deviceModel = new BluetoothDeviceWrapper(device);
+            migrateLegacyKey(deviceModel);
             String deviceHash = deviceModel.getHash();
             return hidPreferences.getString(deviceHash, HID_UNKNOWN_HOST);
         }
@@ -133,6 +160,7 @@ public class BluetoothDeviceListing {
         boolean retcode = false;
         if (device != null) {
             BluetoothDeviceWrapper deviceModel = new BluetoothDeviceWrapper(device);
+            migrateLegacyKey(deviceModel);
             String deviceHash = deviceModel.getHash();
             retcode = hidPreferences.contains(deviceHash);
         }
@@ -142,6 +170,7 @@ public class BluetoothDeviceListing {
     public boolean isHidDefaultDevice(BluetoothDevice device) {
         if (device != null) {
             BluetoothDeviceWrapper deviceWrapped= new BluetoothDeviceWrapper(device);
+            migrateLegacyKey(deviceWrapped);
             return isHidDefaultDevice(deviceWrapped);
         }
 
@@ -175,11 +204,13 @@ public class BluetoothDeviceListing {
             }
 
             // At this point we end up with no currently bonded devices matching the preferred
-            // one, so simply clear the preference to reflect the reality
-            if (clearHidPreference(null, HID_PREFERRED_HOST)) {
+            // one, so simply clear the preference to reflect the reality - but only for an
+            // address key. A legacy hash that no longer matches (a renamed computer, or a class
+            // that is no longer cached) cannot be migrated; keep it rather than throwing away
+            // what the user chose.
+            if (defaultDeviceHash != null && defaultDeviceHash.contains(":")
+                    && clearHidPreference(null, HID_PREFERRED_HOST)) {
                 logd("Preference cleared");
-            } else {
-                logd("Preference kept");
             }
         }
 
